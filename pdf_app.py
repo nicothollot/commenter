@@ -4,9 +4,12 @@ All-in-one document commenter desktop app.
 Author: Nicolas Thollot
 """
 
+import importlib
 import json
 import os
 import re
+import subprocess
+import sys
 
 try:
     import tkinter as tk
@@ -35,6 +38,50 @@ INSTRUCTION_STEM_SUFFIXES = (
     "_llm",
     "_output",
 )
+
+
+def ensure_python_package(import_name, package_name, logger=None):
+    try:
+        return importlib.import_module(import_name)
+    except ImportError:
+        pass
+
+    if logger:
+        logger(f"Installing missing Python package: {package_name}...")
+
+    command = [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        package_name,
+    ]
+
+    try:
+        subprocess.check_call(command)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        install_command = f"{sys.executable} -m pip install {package_name}"
+        raise RuntimeError(
+            f"Could not install {package_name}. Run this manually, then try again:\n{install_command}"
+        ) from exc
+
+    try:
+        return importlib.import_module(import_name)
+    except ImportError as exc:
+        raise RuntimeError(
+            f"{package_name} was installed, but Python still could not import {import_name}."
+        ) from exc
+
+
+def ensure_dependencies_for_documents(document_paths, logger=None):
+    kinds = {document_kind(path) for path in document_paths}
+
+    if "pdf" in kinds:
+        ensure_python_package("fitz", "PyMuPDF", logger=logger)
+
+    if "excel" in kinds:
+        ensure_python_package("openpyxl", "openpyxl", logger=logger)
 
 
 def extract_json_from_file(filepath):
@@ -352,10 +399,7 @@ def normalize_pages(item, page_count):
 
 
 def apply_pdf_comments(pdf_path, comments_data, output_path, author_name):
-    try:
-        import fitz  # PyMuPDF
-    except ImportError as exc:
-        raise RuntimeError("PyMuPDF is required for PDF comments. Install it with: pip install PyMuPDF") from exc
+    fitz = ensure_python_package("fitz", "PyMuPDF")
 
     doc = fitz.open(pdf_path)
     total_matches = 0
@@ -527,13 +571,10 @@ def add_or_append_excel_comment(cell, comment_text, author_name, append_existing
 
 
 def apply_excel_comments(excel_path, comments_data, output_path, author_name):
-    try:
-        from openpyxl import load_workbook
-    except ImportError as exc:
-        raise RuntimeError("openpyxl is required for Excel comments. Install it with: pip install openpyxl") from exc
+    openpyxl = ensure_python_package("openpyxl", "openpyxl")
 
     keep_vba = os.path.splitext(excel_path)[1].lower() == ".xlsm"
-    workbook = load_workbook(excel_path, keep_vba=keep_vba)
+    workbook = openpyxl.load_workbook(excel_path, keep_vba=keep_vba)
     total_comments = 0
 
     for item in comments_data:
@@ -745,6 +786,9 @@ class CommenterApp:
         failures = []
 
         try:
+            self.log("Checking required Python packages...")
+            ensure_dependencies_for_documents(self.document_paths, logger=self.log)
+
             self.log("Reading instruction files...")
             jobs, problems = build_jobs(self.document_paths, self.instruction_paths)
 
